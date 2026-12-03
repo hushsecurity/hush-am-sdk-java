@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - "main"
+      - "**-ci"
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  Linear:
+    name: Linear
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Git Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Linear PR history
+        uses: NexusPHP/no-merge-commits@v2.4.1
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check Linear issue link
+        uses: hushsecurity/commit-message-checker@main
+        with:
+          pattern: "^HUSH-[1-9][0-9]* "
+          error: Linear issue link check failed
+          excludeDescription: true
+          checkAllCommitMessages: true
+          accessToken: ${{ secrets.GITHUB_TOKEN }}
+
+  Lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      # google-java-format needs JDK 17 or later; the code still compiles for 11.
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Format
+        run: ./mvnw -B -ntp spotless:check
+
+  Test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        java-version: ["11", "17", "21", "25"]
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up JDK ${{ matrix.java-version }}
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java-version }}
+          cache: maven
+
+      - name: Build and test
+        run: ./mvnw -B -ntp verify
+
+  Build:
+    runs-on: ubuntu-latest
+    # The ruleset requires only Build. Linear runs only on pull requests.
+    needs: [Linear, Lint, Test]
+    if: always()
+    steps:
+      - name: Aggregate results
+        run: |
+          linear="${{ needs.Linear.result }}"
+          if [ "$linear" != "success" ] && [ "$linear" != "skipped" ] \
+            || [ "${{ needs.Lint.result }}" != "success" ] \
+            || [ "${{ needs.Test.result }}" != "success" ]; then
+            echo "linear: $linear, lint: ${{ needs.Lint.result }}, test: ${{ needs.Test.result }}"
+            exit 1
+          fi
