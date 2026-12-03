@@ -4,17 +4,22 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
+import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 
 /**
- * Fetches secrets from the Hush access manager. Thread-safe; close it to release the SPIRE Workload
- * API connection.
+ * Fetches secrets from the Hush access manager. The workload authenticates with its SPIFFE SVID
+ * ({@link #create()} in a pod the Hush injector configured) or with a workload JWT ({@link
+ * #jwtBuilder()}). Thread-safe; close it to release the SPIRE connection or the token source.
  */
 public final class HushClient implements AutoCloseable {
   static final Duration TIMEOUT = Duration.ofSeconds(30);
@@ -29,9 +34,11 @@ public final class HushClient implements AutoCloseable {
   }
 
   /**
-   * A client configured by the environment the Hush injector sets in the workload's pod.
+   * A client configured by the environment: SPIFFE when the Hush injector configured the pod
+   * (_HUSH_INJECTOR_SERVER_ADDRESS), else JWT when HUSH_AM_SERVER_ADDRESS is set, as {@link
+   * #jwtBuilder()} with nothing set in code.
    *
-   * @throws HushConfigException if a required variable is missing
+   * @throws HushConfigException if neither is configured or a required variable is missing
    * @throws HushSpiffeException if no SVID can be obtained from the SPIRE agent
    */
   public static HushClient create() {
@@ -39,7 +46,23 @@ public final class HushClient implements AutoCloseable {
   }
 
   static HushClient create(Function<String, String> env, SpiffeTransport.SourceFactory sources) {
-    return new HushClient(SpiffeTransport.fromEnv(env, sources));
+    if (!isBlank(env.apply(SpiffeTransport.SERVER_ADDRESS_ENV))) {
+      return new HushClient(SpiffeTransport.fromEnv(env, sources));
+    }
+    if (!isBlank(env.apply(JwtTransport.SERVER_ADDRESS_ENV))) {
+      return new JwtBuilder(env).build();
+    }
+    throw new HushConfigException(
+        "no access manager configured: set HUSH_AM_SERVER_ADDRESS, or run in a pod the Hush injector configured (_HUSH_INJECTOR_SERVER_ADDRESS)");
+  }
+
+  /** A builder for a client that authenticates with a workload JWT. */
+  public static JwtBuilder jwtBuilder() {
+    return new JwtBuilder(System::getenv);
+  }
+
+  Transport transport() {
+    return transport;
   }
 
   boolean isClosed() {
@@ -115,9 +138,85 @@ public final class HushClient implements AutoCloseable {
     return URLEncoder.encode(s, StandardCharsets.UTF_8).replace("+", "%20");
   }
 
+  static boolean isBlank(String s) {
+    return s == null || s.trim().isEmpty();
+  }
+
   private static void requireArgument(String value, String name) {
     if (value == null || value.isEmpty()) {
       throw new IllegalArgumentException(name + " is required");
+    }
+  }
+
+  /**
+   * Settings for a client that authenticates with a workload JWT. A setting left unset is read from
+   * the environment: HUSH_AM_SERVER_ADDRESS, HUSH_AM_AUDIENCE (an {@link AwsTokenSource} for that
+   * audience) and HUSH_AM_CA_FILE.
+   */
+  public static final class JwtBuilder {
+    private final Function<String, String> env;
+    private String serverAddress;
+    private WorkloadTokenSource tokenSource;
+    private Path caFile;
+    private Clock clock = Clock.systemUTC();
+
+    JwtBuilder(Function<String, String> env) {
+      this.env = env;
+    }
+
+    /** The access manager's address: a host (port 443), host:port or https URL. */
+    public JwtBuilder serverAddress(String serverAddress) {
+      this.serverAddress = serverAddress;
+      return this;
+    }
+
+    /** Where the workload token comes from; the client closes it when it is closed. */
+    public JwtBuilder tokenSource(WorkloadTokenSource tokenSource) {
+      this.tokenSource = tokenSource;
+      return this;
+    }
+
+    /** A PEM file of CA certificates to trust instead of the JVM's default trust store. */
+    public JwtBuilder caFile(Path caFile) {
+      this.caFile = caFile;
+      return this;
+    }
+
+    JwtBuilder clock(Clock clock) {
+      this.clock = clock;
+      return this;
+    }
+
+    /**
+     * The client. It exchanges the workload token on its first request.
+     *
+     * @throws HushConfigException if the address or token source is missing, or the CA file is
+     *     unusable
+     */
+    public HushClient build() {
+      String address =
+          serverAddress != null ? serverAddress : env.apply(JwtTransport.SERVER_ADDRESS_ENV);
+      if (isBlank(address)) {
+        throw new HushConfigException(
+            "a server address is required: serverAddress or HUSH_AM_SERVER_ADDRESS");
+      }
+      String baseUrl = Addresses.baseUrl(address, "the server address");
+      Path ca = caFile;
+      String caEnv = env.apply(JwtTransport.CA_FILE_ENV);
+      if (ca == null && !isBlank(caEnv)) {
+        ca = Paths.get(caEnv);
+      }
+      HttpClient http = JwtTransport.httpClient(ca);
+      WorkloadTokenSource tokens = tokenSource;
+      if (tokens == null) {
+        String audience = env.apply(JwtTransport.AUDIENCE_ENV);
+        if (isBlank(audience)) {
+          throw new HushConfigException(
+              "a token source is required: tokenSource or HUSH_AM_AUDIENCE");
+        }
+        tokens = AwsTokenSource.forAudience(audience);
+      }
+      return new HushClient(new JwtTransport(baseUrl, http, tokens, clock));
     }
   }
 }

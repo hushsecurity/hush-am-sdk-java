@@ -140,13 +140,9 @@ final class SpiffeTransport extends Transport {
 
   private static String required(Function<String, String> env, String name) {
     String value = env.apply(name);
-    if (isBlank(value)) {
+    if (HushClient.isBlank(value)) {
       throw new HushConfigException(name + " env var is required");
     }
     return value;
-  }
-
-  private static boolean isBlank(String s) {
-    return s == null || s.trim().isEmpty();
   }
 }
