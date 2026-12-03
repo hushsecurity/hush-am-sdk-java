@@ -42,6 +42,10 @@ public final class HushClient implements AutoCloseable {
     return new HushClient(SpiffeTransport.fromEnv(env, sources));
   }
 
+  boolean isClosed() {
+    return closed.get();
+  }
+
   /** The secret's fields and values. */
   public Map<String, String> getSecret(String secretName) {
     return getSecret(secretName, "");
