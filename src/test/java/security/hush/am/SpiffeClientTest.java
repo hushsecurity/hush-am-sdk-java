@@ -85,7 +85,20 @@ class SpiffeClientTest {
   }
 
   private static HushClient client(Map<String, String> env, FakeSource source) {
-    return HushClient.create(env::get, socket -> source);
+    return HushClient.create(env::get, socket -> source, null);
+  }
+
+  @Test
+  void createPrefersSpiffeInAnInjectedPod() throws Exception {
+    // A pod may also carry the JWT settings; the injector's take precedence.
+    simba("simba-server").route("GET /getsecret/db", 200, "{\"user\":\"u\"}");
+    Map<String, String> env = env(server.address());
+    env.put(JwtTransport.SERVER_ADDRESS_ENV, "am.example.com");
+    env.put(JwtTransport.AUDIENCE_ENV, "hush");
+    try (HushClient hush = client(env, new FakeSource())) {
+      assertEquals(Map.of("user", "u"), hush.getSecret("db"));
+    }
+    assertEquals(SNAPSHOT, server.requests.get(0).header(SpiffeTransport.HEADER_POLICY_SNAPSHOT));
   }
 
   @Test
@@ -209,7 +222,8 @@ class SpiffeClientTest {
                     env("127.0.0.1:1")::get,
                     socket -> {
                       throw cause;
-                    }));
+                    },
+                    null));
     assertInstanceOf(IllegalStateException.class, e.getCause());
   }
 
