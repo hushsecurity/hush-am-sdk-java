@@ -16,6 +16,11 @@ abstract class Transport implements AutoCloseable {
   // The headers that identify the caller on a data call.
   abstract Map<String, String> headers(String userToken);
 
+  // Called on a 401; true when sending fresh headers may succeed.
+  boolean renewAfterUnauthorized() {
+    return false;
+  }
+
   @Override
   public abstract void close();
 }
