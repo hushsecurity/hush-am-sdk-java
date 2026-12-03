@@ -1,0 +1,21 @@
+package security.hush.am;
+
+import java.net.http.HttpClient;
+import java.util.Map;
+
+/** How a client reaches the access manager and proves who it is. */
+abstract class Transport implements AutoCloseable {
+  final String baseUrl;
+  final HttpClient http;
+
+  Transport(String baseUrl, HttpClient http) {
+    this.baseUrl = baseUrl;
+    this.http = http;
+  }
+
+  // The headers that identify the caller on a data call.
+  abstract Map<String, String> headers(String userToken);
+
+  @Override
+  public abstract void close();
+}
