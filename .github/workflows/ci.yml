@@ -48,7 +48,8 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-          cache: maven
+          # No cache: Lint finishes first and would save the shared key with
+          # only Spotless in it, so Test would download every dependency.
 
       - name: Format
         run: ./mvnw -B -ntp spotless:check
