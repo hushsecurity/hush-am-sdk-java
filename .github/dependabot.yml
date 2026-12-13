@@ -21,3 +21,7 @@ updates:
       maven-deps:
         patterns:
           - "*"
+    ignore:
+      # JUnit 6 needs Java 17; the SDK still targets Java 11.
+      - dependency-name: "org.junit:junit-bom"
+        update-types: ["version-update:semver-major"]
